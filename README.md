@@ -284,3 +284,11 @@ ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa root@192.16
   rm -rf /data/gemini
   ```
 - 没有任何文件被写入 SquashFS 系统分区，卸载后音箱立即恢复 100% 官方原厂纯净状态。
+
+---
+
+## 📚 延伸技术文档
+
+- [小米 AI 音箱 (S12A / LX06) 固件逆向、启动链路与安全刷机全指南](file:///root/work/agy-rea-mibox/XIAOMI_AI_SPEAKER_FIRMWARE_FLASH_GUIDE.md)：实机底层逆向取证、A/B 双系统启动架构深度剖析、固件定制与安全刷机操作指南。
+- [小米 AI 音箱业务逻辑与底层逆向工程分析报告](file:///root/work/agy-rea-mibox/XIAOMI_AI_SPEAKER_REVERSE_ENGINEERING.md)：系统微服务架构、UBUS 总线协议、AIVS 云端协议、音频声学管线与 VoIP 逆向分析。
+

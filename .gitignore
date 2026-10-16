@@ -17,4 +17,10 @@ bridge/test_audio
 
 # Dist & Backups
 dist/
-backup/
+backup/*.tar.gz
+
+# Unpacked Directories
+fw_sys0_unpacked/
+custom_rootfs/
+
+
