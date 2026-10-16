@@ -19,8 +19,13 @@ bridge/test_audio
 dist/
 backup/*.tar.gz
 
+# Sensitive Configs and Local Test Scripts
+gateway/config.yaml
+count_tokens.py
+
 # Unpacked Directories
 fw_sys0_unpacked/
 custom_rootfs/
+
 
 
