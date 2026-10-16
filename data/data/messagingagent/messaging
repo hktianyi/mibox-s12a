@@ -1,0 +1,16 @@
+#这个文件已经废弃，新文件位置 /data/etc/messaging.cfg
+
+config messaging 'deviceInfo'
+	option CHANNEL_SECRET 'GR2fNIgD/hiBhDRioFwJFJgZjncrful+MQKROqLvCBo='
+	option DEVICE_ID '4832e1ce-af91-4e67-8f0e-3304ab3d9241'
+	option BROKER_HOST '124.251.58.155'
+	option BROKER_PORT '1884'
+	option SUPER_ADMIN '167274905'
+	option AI_SERVICE_TOKEN_EXPIRES_IN '86400'
+	option AI_SERVICE_TOKEN 'uf8KD4N2OJNVntEUhGjwWMQbbn-_gzEmntCe9OqMIhBZn8WKgYQXw4dx_Rn6nuEB'
+	option AI_SERVICE_TOKEN_TIMESTAMP '1596560124937'
+	option DEVICE_TOKEN 'GHC3u2ftWvAni43vOPMfvw+V5PW6S2sVXnDzg613lFk5gTdbeovA4c5G5a1Klf1Oofpk3H8cR44mme3L60LU37a1eT02x8X0akvxHkAjejZ/1PM25sZx3RT64pCx1/vwhVVW6eeJPZ1B1BRdLlnBiQU8GBJSrJfct0NJSpHETGNt7z4ikgEYEBNx/k6fYbTU0scqPQzvF1QYFL28hEsWsiYd3do3YkHXxpY4G89WAA=='
+	option DEVICE_TOKEN_SIGN 'GBB55n4Up036t4mdW6df/FQbGBJSrJfct0NJSpHETGNt7z4ikgEoFIms3RyHtqE4+nxQ64Na5pO5roGdAA=='
+
+config messaging 'didiInfo'
+

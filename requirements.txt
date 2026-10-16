@@ -1,0 +1,7 @@
+google-genai>=2.23.0
+websockets>=16.0
+PyYAML>=6.0
+opuslib>=3.0.1
+numpy>=2.0.0
+soundfile>=0.14.0
+python-dotenv>=1.0.0

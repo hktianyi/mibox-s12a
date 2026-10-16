@@ -1,0 +1,202 @@
+#!/bin/sh /etc/rc.common
+START=10
+STOP=98
+. /usr/sbin/boot_function.sh
+
+#boardid   [digital] default 0
+#boardname [string]
+#wifichip  [bcm43458|bcm43455|bcm43436|xr829|8723ds|8821cs] used in /etc/init.d/wireless
+#
+#board_id|board_id|wifi_chip used in 
+#     binfo_create_xxx()
+#     boot_function.sh:binfo_fix_board_info()
+#4|8 s12c_marvell marvell
+#6   s12c_bcm bcm43455
+#    s12a_bcm  bcm43455 *
+board_id=$(fw_env -g board_id)
+case "$board_id" in
+    4|8)
+        board_name="s12c_marvell"
+        wifi_chip="marvell"
+    ;;
+    6)
+        board_name="s12c_bcm"
+        wifi_chip="bcm43455"
+    ;;
+    *)
+        board_name="s12a_bcm"
+        wifi_chip="bcm43455"
+    ;;
+esac
+
+binfo_create_s12a() {
+    KEYPATH=/sys/class/unifykeys
+
+    echo "deviceid" > $KEYPATH/name
+    sn=`cat $KEYPATH/read`
+    echo "didkey" > $KEYPATH/name
+    res=`cat $KEYPATH/read`
+    miio_did=`echo $res | cut -d '|' -f 2`
+    miio_key=`echo $res | cut -d '|' -f 3`
+    echo "mac_wifi" > $KEYPATH/name
+    mac_wifi=`cat $KEYPATH/read`
+    echo "mac_bt" > $KEYPATH/name
+    mac_bt=`cat $KEYPATH/read`
+
+echo 'config binfo "binfo"' > /data/etc/binfo
+    uci -c /data/etc -q batch <<EOF
+    set binfo.binfo.sn=$sn
+    set binfo.binfo.mac_wifi=$mac_wifi
+    set binfo.binfo.mac_bt=$mac_bt
+    set binfo.binfo.miio_did=$miio_did
+    set binfo.binfo.miio_key=$miio_key
+    set binfo.binfo.board_id=$board_id
+    set binfo.binfo.board_name=$board_name
+    set binfo.binfo.wifi_chip=$wifi_chip
+    commit binfo
+EOF
+}
+
+dirac_set_s12a()
+{
+    board_id=`fw_env -g board_id`
+    _DIRAC_CONF_PATH=/etc/diracmobile.config
+    case ${board_id:0} in
+    0 | 2 | "(null)" )
+        echo "s12a" > /tmp/s12.minor
+        [ -e "/data"$_DIRAC_CONF_PATH ] || ln -s $_DIRAC_CONF_PATH.s12a /data$_DIRAC_CONF_PATH
+        ;;
+    4 | 8)
+        echo "s12cm" > /tmp/s12.minor
+        [ -e "/data"$_DIRAC_CONF_PATH ] || ln -s $_DIRAC_CONF_PATH.s12c /data$_DIRAC_CONF_PATH
+        ;;
+    6)
+        echo "s12cb" > /tmp/s12.minor
+        [ -e "/data"$_DIRAC_CONF_PATH ] || ln -s $_DIRAC_CONF_PATH.s12c /data$_DIRAC_CONF_PATH
+        ;;
+    esac
+}
+
+
+
+wifi_bt_driver_prepare_s12a() 
+{
+    if [ ! -f /data/wifi/nvram.txt ]; then
+        cp /etc/wifi/nvram.txt /data/wifi
+        cp /etc/wifi/nvram_s12.txt /data/wifi
+        cp /etc/wifi/config.txt /data/wifi
+    fi
+
+    if [ ! -f /data/bt/bt_config.xml ]; then
+        cp /etc/bt/bt_config.xml /data/bt
+    fi
+    if ! grep -Fq macaddr /data/wifi/nvram.txt
+    then
+        cp /etc/wifi/nvram.txt /data/wifi
+        cp /etc/wifi/nvram_s12.txt /data/wifi
+        cp /etc/wifi/config.txt /data/wifi
+    fi
+    if ! grep -Fq bd_addr /data/bt/bt_config.xml
+    then
+        cp /etc/bt/bt_config.xml /data/bt/bt_config.xml
+    fi
+
+    KEYPATH=/sys/class/unifykeys
+    echo "mac_wifi" > $KEYPATH/name
+    mac_wifi=`cat $KEYPATH/read`
+    str=`cat /data/wifi/nvram.txt |grep macaddr`
+    old=`echo ${str#*=}`
+    if [ "$mac_wifi" != "$old" ]; then
+        /bin/config_update.sh /data/wifi/nvram.txt macaddr=$mac_wifi
+    else
+        echo NOT need modify WiFi MAC.
+    fi
+    str=`cat /data/wifi/nvram_s12.txt |grep macaddr`
+    old=`echo ${str#*=}`
+    if [ "$mac_wifi" != "$old" ]; then
+        /bin/config_update.sh /data/wifi/nvram_s12.txt macaddr=$mac_wifi
+    else
+        echo NOT need modify WiFi MAC.
+    fi
+
+    echo "mac_bt" > $KEYPATH/name
+    mac_bt=`cat $KEYPATH/read`
+    str1=`cat /data/bt/bt_config.xml |grep bd_addr`
+    str2=`echo ${str1#*>}`
+    oldmac=`echo ${str2%:*}`
+    if [ "$mac_bt" != "$oldmac" ]; then
+        sed -i "s|<bd_addr>.*|<bd_addr>$mac_bt:</bd_addr>|" /data/bt/bt_config.xml
+    else
+        echo NOT need modify BT MAC.
+    fi
+}
+
+boot() {
+    openwrt_env_prepare
+    
+    /sbin/kmodloader
+
+    [ ! -f /etc/config/wireless ] && {
+        # compat for brcm47xx and mvebu
+        sleep 1
+    }
+
+    /bin/config_generate
+    uci_apply_defaults
+
+    # temporary hack until configd exists
+    /sbin/reload_config
+
+    mount -t pstore pstore /sys/fs/pstore
+
+    ubiattach -p /dev/mtd6
+    mount -t ubifs /dev/ubi0_0 /data
+    if [ $? != 0 ]; then
+        echo Mount data partition is failed, so format it ...
+        ubidetach -p /dev/mtd6
+        flash_erase /dev/mtd6 0 0
+        ubiattach -p /dev/mtd6
+        ubimkvol -N data -m /dev/ubi0
+        mount -t ubifs /dev/ubi0_0 /data
+    fi
+    mkdir -p /data/etc
+
+    /sbin/ifconfig lo up
+
+    BOARD_TYPE=`fw_env -g board_id`
+    if [ $BOARD_TYPE -eq 4 ] || [ $BOARD_TYPE -eq 8 ]
+    then
+        [ ! -d /sys/class/gpio/gpio78 ] && echo 78 > /sys/class/gpio/export
+        echo out > /sys/class/gpio/gpio78/direction
+        echo 0 > /sys/class/gpio/gpio78/value
+        #Delay 500ms
+        usleep 500000
+        echo 1 > /sys/class/gpio/gpio78/value
+        usleep 500000
+    fi
+
+    [ -x /bin/silentboot.sh ] && {
+        echo "`/bin/silentboot.sh get`" > /tmp/silent.flag
+    }
+
+    data_dir_prepare
+    dirac_set_s12a
+
+    wifi_bt_driver_prepare_s12a
+
+    binfo_check
+    imei_key_fix_color_by_sku
+    [ ! -f /data/etc/binfo ] && binfo_create_s12a
+    binfo_translate_to_config
+
+    binfo_fix_board_info
+    #sys_status_prepare
+
+    time_init_buildtime
+    hostname_set
+
+    sound_vendor_prepare
+    bluetooth_init
+
+    miio_fix_registed_file
+}

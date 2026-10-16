@@ -1,0 +1,20 @@
+# Python Virtual Environments
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Logs
+*.log
+
+# C Object Files and Temporary Binaries
+*.o
+*.swp
+*~
+test_led
+bridge/test_audio
+
+# Dist & Backups
+dist/
+backup/

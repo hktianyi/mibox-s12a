@@ -1,0 +1,8 @@
+
+config interface 'config'
+	option mesh_comp_addr '1'
+	option mesh_comp_index '0'
+	option reboot '1'
+	option reboot_time '1789760656'
+	option mesh_seq_num '15253'
+

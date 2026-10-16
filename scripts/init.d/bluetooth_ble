@@ -1,0 +1,52 @@
+#!/bin/sh /etc/rc.common
+
+#before wireless
+# START=75
+# STOP=30
+
+USE_PROCD=1
+
+PROG1=/usr/bin/bluez_mibt_ble
+
+function bluez_mibt_ble_start() {
+	procd_open_instance
+	procd_set_param command "$PROG1"
+	procd_append_param respawn 3600
+	procd_append_param respawn 5
+	procd_append_param respawn 5
+	procd_close_instance
+}
+
+start_service() {
+	board_id=`fw_env -g board_id`
+	if [ $board_id -eq 4 ] || [ $board_id -eq 8 ]
+        then
+		count=0
+		while [ "`pidof bluetoothd`" == "" ]; do
+			sleep 1
+			let count++
+			if [ ${count} -gt 10 ]; then
+				break
+			fi
+		done
+
+		[ ! -f /data/status/config_done ] && {
+			killall hcidump >/dev/null 2>&1
+			rm /tmp/ble_hci.cfa
+			hcidump -Rw /tmp/ble_hci.cfa >/dev/null 2>&1 &
+		}
+		echo "mibt Start BLE"
+		bluez_mibt_ble_start
+	else
+		/etc/init.d/bluetooth restart
+	fi
+}
+
+stop_service() {
+	board_id=`fw_env -g board_id`
+	if [ $board_id -ne 4 ] && [ $board_id -ne 8 ]
+		then
+		echo broadcom
+		/etc/init.d/bluetooth stop
+	fi
+}

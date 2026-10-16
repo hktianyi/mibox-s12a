@@ -1,0 +1,12 @@
+
+config binfo 'binfo'
+	option sn '18090/884327545'
+	option mac_wifi 'E0:B6:55:A9:CE:E1'
+	option mac_bt 'EC:FA:5C:9D:67:71'
+	option miio_did '281878730'
+	option miio_key 'HzhcoOv9BGGkwjmD'
+	option country 'CN'
+	option board_id '4'
+	option board_name 's12c_marvell'
+	option wifi_chip 'marvell'
+

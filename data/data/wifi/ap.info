@@ -1,0 +1,6 @@
+id = "1"
+connected = "true"
+freq = "2432"
+ssid = "Godlike"
+bssid = "76:7d:24:a4:13:e2"
+ip = "192.168.123.76"

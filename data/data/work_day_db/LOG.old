@@ -1,0 +1,20 @@
+2019/12/24-14:38:47.233798 f7438540 Recovering log #134
+2019/12/24-14:38:47.239960 f7438540 Delete type=0 #134
+2019/12/24-14:38:47.240262 f7438540 Delete type=3 #132
+2019/12/24-14:38:47.241170 f6d33450 Level-0 table #139: started
+2019/12/24-14:38:47.241350 f6d33450 Level-0 table #139: 0 bytes OK
+2019/12/24-14:38:47.243790 f6d33450 Delete type=0 #137
+2019/12/24-14:38:47.244135 f6d33450 Manual compaction at level-0 from (begin) .. (end); will stop at (end)
+2019/12/24-14:38:47.244254 f6d33450 Manual compaction at level-1 from (begin) .. (end); will stop at (end)
+2020/07/13-19:54:12.628569 f6d33450 Level-0 table #141: started
+2020/07/13-19:54:12.630620 f6d33450 Level-0 table #141: 141 bytes OK
+2020/07/13-19:54:12.632667 f6d33450 Delete type=0 #138
+2020/07/13-19:54:12.633012 f6d33450 Manual compaction at level-0 from (begin) .. (end); will stop at (end)
+2020/07/13-19:54:12.633283 f6d33450 Manual compaction at level-1 from (begin) .. (end); will stop at 'meta://timestamp' @ 23 : 1
+2020/07/13-19:54:12.633341 f6d33450 Compacting 1@1 + 1@2 files
+2020/07/13-19:54:12.635367 f6d33450 Generated table #142@1: 6 keys, 483 bytes
+2020/07/13-19:54:12.635465 f6d33450 Compacted 1@1 + 1@2 files => 483 bytes
+2020/07/13-19:54:12.636855 f6d33450 compacted to: files[ 0 0 1 0 0 0 0 ]
+2020/07/13-19:54:12.637362 f6d33450 Delete type=2 #119
+2020/07/13-19:54:12.637999 f6d33450 Delete type=2 #141
+2020/07/13-19:54:12.638296 f6d33450 Manual compaction at level-1 from 'meta://timestamp' @ 23 : 1 .. (end); will stop at (end)
