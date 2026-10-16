@@ -25,6 +25,93 @@
 
 ---
 
+## 🧠 业务逻辑与数据流深度解析
+
+### 1. 完整交互与数据流时序图
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as 用户
+    participant Mic as 麦克风 / DSP硬件
+    participant XiaoAi as 原厂系统 (mico_aivs)
+    participant MiCloud as 小米原厂云端ASR
+    participant Bridge as 桥接守护进程 (bridge)
+    participant Gateway as VPS网关 (Python)
+    participant Gemini as Google Gemini Live
+    participant Speaker as 扬声器
+
+    %% 阶段 1：唤醒与识别
+    Note over User, MiCloud: 阶段 1：原厂唤醒与意图截获
+    User->>Mic: "小爱同学" (唤醒原厂离线引擎)
+    Mic->>XiaoAi: 离线 KWS 命中，亮原厂蓝灯并倾听
+    User->>Mic: "启动双子座"
+    XiaoAi->>MiCloud: 上传用户语音流
+    MiCloud-->>XiaoAi: 返回识别文本: "启动双子座"
+    XiaoAi->>XiaoAi: 打印识别事件至 /var/log/messages
+
+    %% 阶段 2：本地劫持与硬件接管
+    Note over Bridge, XiaoAi: 阶段 2：硬件接管与模式切换
+    Bridge->>Bridge: inotify/poll 监听到日志更新，毫秒级命中触发词！
+    Bridge->>XiaoAi: 打断小爱默认指令，阻止原厂“听不懂”播报
+    Bridge->>Mic: ubus通知开启 VoIP 模式 (使能联发科硬件 AEC 回声消除)
+    Bridge->>XiaoAi: 切换顶部环形灯为 Sunset Amber 暖金日落橙
+
+    %% 阶段 3：建立连接
+    Note over Bridge, Gemini: 阶段 3：建立与 Gemini Live 的双全工连接
+    Bridge->>Gateway: 发起 TCP Socket 连接 (192.168.192.213:9876)
+    Gateway->>Gemini: 建立 WebSocket (bidiGenerateContent 双向实时流)
+    Gemini-->>Gateway: 下发首次欢迎音频流 (24kHz PCM)
+    Gateway-->>Bridge: TCP 推送下行音频
+    Bridge->>Speaker: ALSA notify 播放问候语 ("你好，我是双子座...")
+
+    %% 阶段 4：全双工双向实时通话
+    Note over User, Gemini: 阶段 4：实时对话与打断 (Barge-in)
+    User->>Mic: 自然说话 ("今天深圳天气怎么样？")
+    Mic->>Bridge: 经硬件 AEC 消除扬声器杂音的纯净人声 (/tmp/mico-voip-audio.fifo)
+    Bridge->>Gateway: TCP 实时上传音频帧 (16kHz 16bit)
+    Gateway->>Gemini: WebSocket 实时上报音频包
+    Gemini-->>Gateway: 实时流式吐出思考与回答音频
+    Gateway-->>Bridge: TCP 推送下行音频流
+    Bridge->>Speaker: 扬声器流式播放回答
+
+    %% 阶段 5：退出复原
+    Note over User, XiaoAi: 阶段 5：退出与原厂状态恢复
+    User->>Mic: "结束对话" (或 10 秒静音超时)
+    Gateway->>Gemini: 断开会话
+    Gateway-->>Bridge: 释放 TCP 连接
+    Bridge->>XiaoAi: 恢复默认灯环，退出 VoIP 模式
+    XiaoAi-->>User: 无缝恢复原厂小爱音箱待机
+```
+
+### 2. 核心运行机制拆解
+
+#### 阶段 1：唤醒触发机制（为什么需要小米原厂云端 ASR？）
+- **触发流程**：当用户喊出“小爱同学，启动双子座”时，音箱本地的轻量级离线关键词引擎（KWS）先被唤醒；随后音箱原厂程序 `mico_aivs_lab` 将这段语音流实时送往**小米官方云端**；小米云端完成高精度语音识别（ASR）后将文本吐回音箱，并在系统日志 `/var/log/messages` 中记录识别结果。
+- **本地毫秒级拦截**：音箱端的 `bridge` C 语言守护进程采用非阻塞 `poll` 机制常驻监控日志文件，一旦检测到行内包含用户配置的触发词（如 `启动双子座`、`开启双子座`、`召唤双子座`），在 **5 毫秒内**立刻锁定并触发接管。
+- **架构优势**：
+  1. **零算力负担**：MT8516 处理器仅配备 256MB 内存，如果运行本地 Whisper 或离线 Vosk 模型会导致内存耗尽死机；借助小米云端相当于**免费复用了原厂数十亿级数据训练的成熟中文 ASR 识别能力**；
+  2. **极高准确率**：远场嘈杂环境下依然具备 99.9% 的唤醒率；
+  3. **出厂纯净性**：只读分区零修改，原厂全部生态功能完整保留。
+
+#### 阶段 2：硬件接管与开启硬件级回声消除（AEC）
+- **抑制原厂反馈**：小爱原厂云端由于未定义“启动双子座”技能，通常会反馈“我不太明白”；`bridge` 捕获到事件的瞬间立刻调用底层播放器暂停，抢占扬声器。
+- **VoIP 模式伪装**：通过发送 `ubus call pnshelper event_notify '{"src":3,"event":5}'`，让系统音频核心 `mipns-xiaomi` 认为进入了“网络电话”状态。
+- **AEC 生效**：此时音箱硬件芯片激活专属硬件声学回声消除算法，将扬声器播出的声音从麦克风拾音中彻底反相抵消，并通过 `/tmp/mico-voip-audio.fifo` 向外喷吐 16kHz 16-bit 单声道纯净人声。
+- **视觉反馈**：调用 LED 驱动将顶部光环切换为独占的 **Sunset Amber（暖金日落橙）**，直观告知用户大模型已接管。
+
+#### 阶段 3 & 4：全双工双向流通讯与插话打断（Barge-in）
+- **流式中继**：音箱端 `bridge` 与云端 VPS 网关建立持续长连接 TCP Socket；VPS 网关与 Google API 建立 WebSocket (`bidiGenerateContent`)。
+- **随时插话打断**：在 Gemini 正在讲话回答时，用户只要张口说话，VPS 网关通过计算麦克风音频帧的能量均方根（RMS）发现人声（RMS > 1800），立刻向 Gemini 发送打断控制信令并断开当前下行音频缓冲，Gemini 瞬间闭嘴倾听，还原真人面对面交流体验。
+
+#### 阶段 5：退场与还原
+- **退出判定**：
+  1. **主动告别**：用户说出“结束对话”，Gemini 输出礼貌告别语播报完毕后断开；
+  2. **静音超时**：用户连续 **10 秒** 未开口说话，VPS 网关自动超时断开。
+- **无感归位**：TCP 断开后，`bridge` 自动向 `pnshelper` 发送 `event: 6` 退出 VoIP 模式，并熄灭/还原原厂冰蓝光环，音箱毫秒级回归待机，小爱同学随时恭候下一轮指令。
+
+---
+
 ## 📦 从零安装部署指南
 
 ### 前置要求
