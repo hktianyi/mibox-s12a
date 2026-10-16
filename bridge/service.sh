@@ -82,7 +82,13 @@ case "$1" in
 #!/bin/sh
 # Xiaomi AI Speaker - Autostart hook via factory miio_mpkg extension
 (
-    sleep 8
+    # Ensure Dropbear SSH is running even if early boot network race occurred
+    if ! pidof dropbear >/dev/null 2>&1; then
+        /etc/init.d/dropbear start >/dev/null 2>&1
+    fi
+
+    # Wait for networking, NTP sync, audio DSP, and factory services to fully stabilize (2 minutes)
+    sleep 120
     if [ -x /data/gemini/service.sh ]; then
         /data/gemini/service.sh start >/dev/null 2>&1
     fi
@@ -91,7 +97,7 @@ case "$1" in
 exec /usr/bin/mibt_mesh "$@"
 EOF
         chmod +x /data/miio_mpkg/bin/mibt_mesh
-        echo "Persistent boot autostart ENABLED successfully."
+        echo "Persistent boot autostart ENABLED successfully (2 min boot delay)."
         ;;
     disable-autostart)
         rm -f /data/miio_mpkg/bin/mibt_mesh

@@ -13,9 +13,6 @@ chmod +x "$TARGET_DIR/bridge" "$TARGET_DIR/service.sh"
 # Enable persistent autostart and SSH
 "$TARGET_DIR/service.sh" enable-autostart
 
-# Create local backup
-cp -r "$TARGET_DIR" "/data/gemini.backup"
-
 echo "Starting Gemini Bridge service..."
 "$TARGET_DIR/service.sh" restart
 

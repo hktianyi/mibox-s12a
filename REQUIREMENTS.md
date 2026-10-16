@@ -650,8 +650,13 @@ flowchart LR
      ```bash
      #!/bin/sh
      (
-         # 延时 8 秒等待网络与底层音频服务完全就绪
-         sleep 8
+         # 确保 Dropbear SSH 处于运行状态（双重兜底）
+         if ! pidof dropbear >/dev/null 2>&1; then
+             /etc/init.d/dropbear start >/dev/null 2>&1
+         fi
+
+         # 延时 2 分钟等待 WiFi、NTP 时钟、mipns-xiaomi 音频引擎与系统后台服务完全就绪
+         sleep 120
          if [ -x /data/gemini/service.sh ]; then
              /data/gemini/service.sh start >/dev/null 2>&1
          fi
@@ -661,13 +666,15 @@ flowchart LR
      ```
   2. **完全无感与 100% 兼容**：
      - `exec /usr/bin/mibt_mesh "$@"` 使得 `procd` 管理的依然是真实的米家蓝牙 Mesh 进程，智能家居网关功能零影响；
-     - 后台子 shell 在系统各服务就绪后，自动拉起 `/data/gemini/service.sh start`，实现拔电重启后毫秒级恢复待机监听；
+     - 后台子 shell 在等待 2 分钟系统各服务充分稳定后，自动拉起 `/data/gemini/service.sh start`，实现拔电重启后自动恢复待机监听；
      - 若未来删除 `/data/miio_mpkg`，系统自动原生回退到 `/usr/bin/mibt_mesh`，保持 100% 出厂纯净。
-- **永久 SSH 开机自启发现 (`/data/ssh_en`)**：
-  - 逆向 `/etc/init.d/dropbear` 发现：
-    `ssh_en=`cat /data/ssh_en 2>/dev/null``
-    若 `/data/ssh_en` 内容为 `1`，Dropbear 将无视 channel 限制在开机时强制自启。
-  - 写入 `echo 1 > /data/ssh_en` 与 `/data/.ssh_en`，彻底固化 SSH 远程登录权限，无需担心断电失联。
+- **永久 SSH 开机自启机制与原厂“静音+CH”解析 (`/data/ssh_en`)**：
+  - **原厂按键行为**：固件按住“静音 + CH”按键时，`/bin/touchpad` 调用 `/usr/bin/ssh_enable`，脚本内容为：写入 `"1" > /tmp/ssh_en`，执行 `/etc/init.d/dropbear start` 并调用 `mphelper` 播放 `wakeup.opus`（即提示音“叮”）。由于 `/tmp` 为内存虚拟盘（tmpfs），重启后文件丢失，因此开机默认关闭。
+  - **原厂常驻机制**：逆向 `/etc/init.d/dropbear` 发现官方原厂已预留永久开关：
+    `ssh_en=$(cat /data/ssh_en 2>/dev/null)`
+    `ssh_en_bind=$(cat /data/.ssh_en 2>/dev/null)`
+    若 `/data/ssh_en` 内容为 `1`，Dropbear 在开机（S50）直接常驻启动，无需每次手动按键。
+  - **用户自由选择**：写入 `echo 1 > /data/ssh_en` 实现开机免按键常驻；若用户希望恢复“每次开机默认关闭、需手动按静音+CH听到叮一声才打开”，只需删除 `/data/ssh_en` 即可。即便在常驻模式下，物理按键功能依然 100% 有效。
 - **客户端一键集成**：
   - 在 `/data/gemini/service.sh` 中扩展了 `enable-autostart` 与 `disable-autostart` 官方指令，并在 `/data/gemini/client.conf` 指引中全面集成。
 
