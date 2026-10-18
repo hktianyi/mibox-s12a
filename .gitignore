@@ -22,6 +22,7 @@ backup/*.tar.gz
 # Sensitive Configs and Local Test Scripts
 gateway/config.yaml
 count_tokens.py
+doubaokey.md
 
 # Unpacked Directories
 fw_sys0_unpacked/

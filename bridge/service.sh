@@ -1,6 +1,7 @@
 #!/bin/sh
 # ==============================================================================
-# Xiaomi AI Speaker (S12A) - Gemini Bridge Daemon Controller
+# Xiaomi AI Speaker (S12A / LX06) - Dual-Engine AI Bridge Daemon Controller
+# Supports: Google Gemini Live (via VPS) & Doubao Realtime Duplex (Domestic Direct)
 # ==============================================================================
 
 CONF="/data/gemini/client.conf"
@@ -10,7 +11,8 @@ fi
 
 SERVER_HOST=${SERVER_HOST:-"192.168.192.213"}
 SERVER_PORT=${SERVER_PORT:-9876}
-TRIGGER_KEYWORDS=${TRIGGER_KEYWORDS:-"启动双子座,开启双子座,召唤双子座"}
+TRIGGER_KEYWORDS_GEMINI=${TRIGGER_KEYWORDS_GEMINI:-${TRIGGER_KEYWORDS:-"启动双子座,开启双子座,召唤双子座"}}
+TRIGGER_KEYWORDS_DOUBAO=${TRIGGER_KEYWORDS_DOUBAO:-"豆包豆包,启动豆包,召唤豆包"}
 BIN="/data/gemini/bridge"
 LOG="/tmp/bridge.log"
 
@@ -18,38 +20,45 @@ get_bridge_pid() {
     pidof bridge
 }
 
+get_doubao_pid() {
+    pidof doubao_client
+}
+
 case "$1" in
     start)
         PID=$(get_bridge_pid)
         if [ -n "$PID" ]; then
-            echo "Gemini Bridge is already running (PID: $PID)."
+            echo "Dual-Engine AI Bridge is already running (PID: $PID)."
             exit 0
         fi
-        echo "Starting Gemini Bridge (Server: $SERVER_HOST:$SERVER_PORT, Triggers: $TRIGGER_KEYWORDS)..."
-        $BIN "$SERVER_HOST" "$SERVER_PORT" "$TRIGGER_KEYWORDS" > "$LOG" 2>&1 &
+        echo "Starting Dual-Engine AI Bridge..."
+        echo "  - Engine 1 (Gemini Live): Gateway=$SERVER_HOST:$SERVER_PORT, Triggers=$TRIGGER_KEYWORDS_GEMINI"
+        echo "  - Engine 2 (Doubao Realtime): Domestic Direct Connect, Triggers=$TRIGGER_KEYWORDS_DOUBAO"
+        $BIN "$SERVER_HOST" "$SERVER_PORT" "$TRIGGER_KEYWORDS_GEMINI" "$TRIGGER_KEYWORDS_DOUBAO" > "$LOG" 2>&1 &
         sleep 1
         PID=$(get_bridge_pid)
         if [ -n "$PID" ]; then
-            echo "Gemini Bridge started successfully (PID: $PID)."
+            echo "Dual-Engine AI Bridge started successfully (PID: $PID)."
         else
-            echo "Failed to start Gemini Bridge! Check $LOG:"
+            echo "Failed to start AI Bridge! Check $LOG:"
             cat "$LOG"
         fi
         ;;
     stop)
-        echo "Stopping Gemini Bridge..."
-        killall -15 bridge 2>/dev/null
+        echo "Stopping AI Bridge and Doubao client..."
+        killall -15 bridge doubao_client 2>/dev/null
         sleep 1
-        killall -9 bridge 2>/dev/null
-        # Cleanup any remaining socket or audio state
+        killall -9 bridge doubao_client 2>/dev/null
+        # Cleanup audio and hardware state
         if [ -f /tmp/mico_aivs_lab/usock/speech.usock.bak ]; then
             rm -f /tmp/mico_aivs_lab/usock/speech.usock
             mv /tmp/mico_aivs_lab/usock/speech.usock.bak /tmp/mico_aivs_lab/usock/speech.usock
         fi
         ubus call pnshelper event_notify '{"src":3,"event":3}' >/dev/null 2>&1
+        ubus call mediaplayer set_voip_status '{"voip_status":"stop"}' >/dev/null 2>&1
         ubus call mediaplayer set_player_quiet '{"quiet":false}' >/dev/null 2>&1
         ubus call led shut_all >/dev/null 2>&1
-        echo "Gemini Bridge stopped. Factory standby restored."
+        echo "AI Bridge stopped. Factory standby restored."
         ;;
     restart)
         $0 stop
@@ -59,9 +68,13 @@ case "$1" in
     status)
         PID=$(get_bridge_pid)
         if [ -n "$PID" ]; then
-            echo "Gemini Bridge is RUNNING (PID: $PID)."
+            echo "AI Bridge daemon is RUNNING (PID: $PID)."
         else
-            echo "Gemini Bridge is STOPPED."
+            echo "AI Bridge daemon is STOPPED."
+        fi
+        DPID=$(get_doubao_pid)
+        if [ -n "$DPID" ]; then
+            echo "Doubao direct session is ACTIVE (PID: $DPID)."
         fi
         if [ -f /data/miio_mpkg/bin/mibt_mesh ]; then
             echo "Boot Autostart: ENABLED (starts automatically on device reboot)"
@@ -108,4 +121,3 @@ EOF
         exit 1
         ;;
 esac
-

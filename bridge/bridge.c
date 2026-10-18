@@ -54,8 +54,11 @@ static unsigned long get_uptime_ms(void) {
 #define MAX_TRIGGERS         32
 #define TRIGGER_LEN          64
 
-static char g_triggers[MAX_TRIGGERS][TRIGGER_LEN];
-static int g_num_triggers = 0;
+static char g_gemini_triggers[MAX_TRIGGERS][TRIGGER_LEN];
+static int g_num_gemini_triggers = 0;
+
+static char g_doubao_triggers[MAX_TRIGGERS][TRIGGER_LEN];
+static int g_num_doubao_triggers = 0;
 
 static volatile sig_atomic_t g_running = 1;
 static int g_in_session = 0;
@@ -441,11 +444,30 @@ static void run_gemini_session(const char *vps_ip, int vps_port) {
     fflush(stdout);
 }
 
-static void parse_triggers_string(const char *str) {
-    g_num_triggers = 0;
+static void run_doubao_session(void) {
+    printf("[Bridge] Entering Doubao direct session (/data/gemini/doubao_client)...\n");
+    fflush(stdout);
+    g_in_session = 1;
+
+    if (access("/data/gemini/doubao_client", X_OK) != 0) {
+        printf("[Bridge] Error: /data/gemini/doubao_client not found or not executable!\n");
+        g_in_session = 0;
+        return;
+    }
+
+    // Execute standalone Doubao client (handles its own WSS, VoIP FIFO, aplay, and LED)
+    int ret = system("/data/gemini/doubao_client -conf /data/gemini/client.conf");
+    printf("[Bridge] Doubao session exited (return code: %d).\n", ret);
+    fflush(stdout);
+
+    restore_standby_state(0);
+    printf("[Bridge] Exited Doubao session. Factory standby restored.\n");
+    fflush(stdout);
+}
+
+static void parse_triggers_string(const char *str, char triggers[MAX_TRIGGERS][TRIGGER_LEN], int *num_triggers, const char *label) {
+    *num_triggers = 0;
     if (!str || !*str) {
-        snprintf(g_triggers[g_num_triggers++], TRIGGER_LEN, "启动大模型");
-        snprintf(g_triggers[g_num_triggers++], TRIGGER_LEN, "开启大模型");
         return;
     }
     char buf[512];
@@ -454,7 +476,7 @@ static void parse_triggers_string(const char *str) {
 
     char *saveptr = NULL;
     char *token = strtok_r(buf, ",\n\r", &saveptr);
-    while (token && g_num_triggers < MAX_TRIGGERS) {
+    while (token && *num_triggers < MAX_TRIGGERS) {
         while (*token == ' ' || *token == '\t') token++;
         char *end = token + strlen(token) - 1;
         while (end >= token && (*end == ' ' || *end == '\t')) {
@@ -462,22 +484,22 @@ static void parse_triggers_string(const char *str) {
             end--;
         }
         if (strlen(token) > 0) {
-            strncpy(g_triggers[g_num_triggers], token, TRIGGER_LEN - 1);
-            g_triggers[g_num_triggers][TRIGGER_LEN - 1] = '\0';
-            g_num_triggers++;
+            strncpy(triggers[*num_triggers], token, TRIGGER_LEN - 1);
+            triggers[*num_triggers][TRIGGER_LEN - 1] = '\0';
+            (*num_triggers)++;
         }
         token = strtok_r(NULL, ",\n\r", &saveptr);
     }
-    printf("[Bridge] Active trigger keywords (%d configured):\n", g_num_triggers);
-    for (int i = 0; i < g_num_triggers; i++) {
-        printf("  - %s\n", g_triggers[i]);
+    printf("[Bridge] Active %s trigger keywords (%d configured):\n", label, *num_triggers);
+    for (int i = 0; i < *num_triggers; i++) {
+        printf("  - %s\n", triggers[i]);
     }
     fflush(stdout);
 }
 
-static int match_trigger(const char *asr) {
-    for (int i = 0; i < g_num_triggers; i++) {
-        if (g_triggers[i][0] != '\0' && strstr(asr, g_triggers[i])) {
+static int match_trigger(const char *asr, char triggers[MAX_TRIGGERS][TRIGGER_LEN], int count) {
+    for (int i = 0; i < count; i++) {
+        if (triggers[i][0] != '\0' && strstr(asr, triggers[i])) {
             return 1;
         }
     }
@@ -520,11 +542,20 @@ static void monitor_log_and_loop(const char *vps_ip, int vps_port) {
                         printf("[Bridge] Observed ASR: %s\n", p);
                         fflush(stdout);
 
-                        // Match trigger keywords
-                        if (match_trigger(p)) {
-                            printf("[Bridge] >>> TRIGGER MATCHED! '%s'\n", p);
+                        // Match Gemini triggers
+                        if (match_trigger(p, g_gemini_triggers, g_num_gemini_triggers)) {
+                            printf("[Bridge] >>> GEMINI TRIGGER MATCHED! '%s'\n", p);
                             fflush(stdout);
                             run_gemini_session(vps_ip, vps_port);
+                            // Fast-forward to current end of log after session
+                            last_pos = lseek(fd, 0, SEEK_END);
+                            line_len = 0;
+                        }
+                        // Match Doubao triggers
+                        else if (match_trigger(p, g_doubao_triggers, g_num_doubao_triggers)) {
+                            printf("[Bridge] >>> DOUBAO TRIGGER MATCHED! '%s'\n", p);
+                            fflush(stdout);
+                            run_doubao_session();
                             // Fast-forward to current end of log after session
                             last_pos = lseek(fd, 0, SEEK_END);
                             line_len = 0;
@@ -567,16 +598,18 @@ int main(int argc, char *argv[]) {
 
     const char *vps_ip = (argc > 1) ? argv[1] : "192.168.192.213";
     int vps_port = (argc > 2) ? atoi(argv[2]) : 9876;
-    const char *triggers_str = (argc > 3) ? argv[3] : "启动大模型,开启大模型";
+    const char *triggers_gemini_str = (argc > 3) ? argv[3] : "启动双子座,开启双子座,召唤双子座";
+    const char *triggers_doubao_str = (argc > 4) ? argv[4] : "豆包豆包,启动豆包,召唤豆包";
 
     printf("====================================================\n");
-    printf(" Xiaomi AI Speaker S12A -> Gemini Live Bridge v2.0\n");
-    printf(" Native Hardware AEC VoIP Audio Pipeline Enabled\n");
-    printf(" Target Gateway: %s:%d\n", vps_ip, vps_port);
+    printf(" Xiaomi AI Speaker S12A -> Dual-Engine AI Bridge v3.0\n");
+    printf(" Engine 1: Google Gemini Live (via VPS %s:%d)\n", vps_ip, vps_port);
+    printf(" Engine 2: Doubao Realtime Duplex (Domestic Direct Connect)\n");
     printf("====================================================\n");
     fflush(stdout);
 
-    parse_triggers_string(triggers_str);
+    parse_triggers_string(triggers_gemini_str, g_gemini_triggers, &g_num_gemini_triggers, "Gemini");
+    parse_triggers_string(triggers_doubao_str, g_doubao_triggers, &g_num_doubao_triggers, "Doubao");
 
     monitor_log_and_loop(vps_ip, vps_port);
 
@@ -585,3 +618,4 @@ int main(int argc, char *argv[]) {
     }
     return 0;
 }
+
