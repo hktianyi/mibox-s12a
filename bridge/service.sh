@@ -24,6 +24,18 @@ get_doubao_pid() {
     pidof doubao_client
 }
 
+get_mesh_bin() {
+    WIFI_CHIP=$(micocfg_wifi_chip 2>/dev/null)
+    case "$WIFI_CHIP" in
+        8733bs|8723ds|8821cs)
+            echo "mibt_mesh_rtl"
+            ;;
+        *)
+            echo "mibt_mesh"
+            ;;
+    esac
+}
+
 case "$1" in
     start)
         PID=$(get_bridge_pid)
@@ -34,6 +46,7 @@ case "$1" in
         echo "Starting Dual-Engine AI Bridge..."
         echo "  - Engine 1 (Gemini Live): Gateway=$SERVER_HOST:$SERVER_PORT, Triggers=$TRIGGER_KEYWORDS_GEMINI"
         echo "  - Engine 2 (Doubao Realtime): Domestic Direct Connect, Triggers=$TRIGGER_KEYWORDS_DOUBAO"
+        [ -p /tmp/mico-voip-audio.fifo ] || mkfifo -m 0666 /tmp/mico-voip-audio.fifo 2>/dev/null
         $BIN "$SERVER_HOST" "$SERVER_PORT" "$TRIGGER_KEYWORDS_GEMINI" "$TRIGGER_KEYWORDS_DOUBAO" > "$LOG" 2>&1 &
         sleep 1
         PID=$(get_bridge_pid)
@@ -57,6 +70,9 @@ case "$1" in
         ubus call pnshelper event_notify '{"src":3,"event":3}' >/dev/null 2>&1
         ubus call mediaplayer set_voip_status '{"voip_status":"stop"}' >/dev/null 2>&1
         ubus call mediaplayer set_player_quiet '{"quiet":false}' >/dev/null 2>&1
+        if [ -w /sys/devices/i2c-0/0-003a/led_rgb ]; then
+            i=0; while [ "$i" -lt 18 ]; do echo "$i 0x000000" > /sys/devices/i2c-0/0-003a/led_rgb; i=$((i+1)); done
+        fi
         ubus call led shut_all >/dev/null 2>&1
         echo "AI Bridge stopped. Factory standby restored."
         ;;
@@ -76,8 +92,9 @@ case "$1" in
         if [ -n "$DPID" ]; then
             echo "Doubao direct session is ACTIVE (PID: $DPID)."
         fi
-        if [ -f /data/miio_mpkg/bin/mibt_mesh ]; then
-            echo "Boot Autostart: ENABLED (starts automatically on device reboot)"
+        MESH_BIN=$(get_mesh_bin)
+        if [ -f "/data/miio_mpkg/bin/$MESH_BIN" ]; then
+            echo "Boot Autostart: ENABLED (hook: /data/miio_mpkg/bin/$MESH_BIN)"
         else
             echo "Boot Autostart: DISABLED"
         fi
@@ -87,13 +104,14 @@ case "$1" in
         fi
         ;;
     enable-autostart)
-        echo "Configuring persistent boot autostart..."
+        MESH_BIN=$(get_mesh_bin)
+        echo "Configuring persistent boot autostart (hook: /data/miio_mpkg/bin/$MESH_BIN)..."
         echo 1 > /data/ssh_en
         echo 1 > /data/.ssh_en
         mkdir -p /data/miio_mpkg/bin
-        cat << 'EOF' > /data/miio_mpkg/bin/mibt_mesh
+        cat << EOF > "/data/miio_mpkg/bin/$MESH_BIN"
 #!/bin/sh
-# Xiaomi AI Speaker - Autostart hook via factory miio_mpkg extension
+# Xiaomi AI Speaker (LX06 / S12A) - Autostart hook via factory miio_mpkg extension
 (
     # Ensure Dropbear SSH is running even if early boot network race occurred
     if ! pidof dropbear >/dev/null 2>&1; then
@@ -107,13 +125,13 @@ case "$1" in
     fi
 ) &
 
-exec /usr/bin/mibt_mesh "$@"
+exec /usr/bin/$MESH_BIN "\$@"
 EOF
-        chmod +x /data/miio_mpkg/bin/mibt_mesh
+        chmod +x "/data/miio_mpkg/bin/$MESH_BIN"
         echo "Persistent boot autostart ENABLED successfully (2 min boot delay)."
         ;;
     disable-autostart)
-        rm -f /data/miio_mpkg/bin/mibt_mesh
+        rm -f /data/miio_mpkg/bin/mibt_mesh /data/miio_mpkg/bin/mibt_mesh_rtl
         echo "Persistent boot autostart DISABLED."
         ;;
     *)

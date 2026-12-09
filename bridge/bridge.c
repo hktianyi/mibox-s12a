@@ -1,7 +1,7 @@
 /*
- * Xiaomi AI Speaker (S12A) - Gemini Voice Bridge
+ * Xiaomi AI Speaker (LX06 / S12A) - Dual-Engine AI Voice Bridge
  * Non-invasive event router and audio bridge.
- * Statically compiled for ARM Cortex-A53 (OpenWrt Linux).
+ * Statically compiled for ARM Cortex-A53 (OpenWrt Linux 4.9).
  */
 
 #define _GNU_SOURCE
@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <sys/types.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <netinet/in.h>
@@ -37,7 +38,8 @@ static unsigned long get_uptime_ms(void) {
 
 #define LOG_FILE "/var/log/messages"
 #define VOIP_FIFO "/tmp/mico-voip-audio.fifo"
-#define SYSFS_LED_RGB "/sys/devices/i2c-1/1-003c/led_rgb"
+#define DIRAC_CONF "/data/etc/diracmobile.config"
+#define DIRAC_SHIM "/data/gemini/libdirac_fix.so"
 #define LED_COLOR_GEMINI 0x0050ff // Vibrant Sunset Amber / Golden Orange (Driver format: bit0-7 RED=255, bit8-15 GREEN=80, bit16-23 BLUE=0)
 
 #define MAGIC "GM"
@@ -73,12 +75,35 @@ static void exec_cmd(const char *cmd) {
     system(cmd);
 }
 
+static const char *detect_led_rgb_path(int *num_leds) {
+    // LX06 (AW20054, 18 RGB LEDs: 0..17)
+    if (access("/sys/devices/i2c-0/0-003a/led_rgb", W_OK) == 0) {
+        *num_leds = 18;
+        return "/sys/devices/i2c-0/0-003a/led_rgb";
+    }
+    // LX06 alternate BOM (ET6037, 18 RGB LEDs: 0..17)
+    if (access("/sys/devices/i2c-0/0-0023/led_rgb", W_OK) == 0) {
+        *num_leds = 18;
+        return "/sys/devices/i2c-0/0-0023/led_rgb";
+    }
+    // S12A fallback (IS31FL3236A, 12 RGB LEDs: 0..11)
+    if (access("/sys/devices/i2c-1/1-003c/led_rgb", W_OK) == 0) {
+        *num_leds = 12;
+        return "/sys/devices/i2c-1/1-003c/led_rgb";
+    }
+    *num_leds = 0;
+    return NULL;
+}
+
 static void set_led_ring(uint32_t color) {
     exec_cmd("ubus call led shut_all >/dev/null 2>&1");
-    int fd = open(SYSFS_LED_RGB, O_WRONLY);
+    int num_leds = 0;
+    const char *led_path = detect_led_rgb_path(&num_leds);
+    if (!led_path) return;
+    int fd = open(led_path, O_WRONLY);
     if (fd >= 0) {
         char buf[32];
-        for (int i = 0; i < 12; i++) {
+        for (int i = 0; i < num_leds; i++) {
             int len = snprintf(buf, sizeof(buf), "%d 0x%06x\n", i, color & 0xFFFFFF);
             write(fd, buf, len);
         }
@@ -87,14 +112,18 @@ static void set_led_ring(uint32_t color) {
 }
 
 static void shut_led_ring(void) {
-    int fd = open(SYSFS_LED_RGB, O_WRONLY);
-    if (fd >= 0) {
-        char buf[32];
-        for (int i = 0; i < 12; i++) {
-            int len = snprintf(buf, sizeof(buf), "%d 0x000000\n", i);
-            write(fd, buf, len);
+    int num_leds = 0;
+    const char *led_path = detect_led_rgb_path(&num_leds);
+    if (led_path) {
+        int fd = open(led_path, O_WRONLY);
+        if (fd >= 0) {
+            char buf[32];
+            for (int i = 0; i < num_leds; i++) {
+                int len = snprintf(buf, sizeof(buf), "%d 0x000000\n", i);
+                write(fd, buf, len);
+            }
+            close(fd);
         }
-        close(fd);
     }
     exec_cmd("ubus call led shut_all >/dev/null 2>&1");
 }
@@ -144,10 +173,12 @@ static void start_aplay() {
         close(g_aplay_pipe[1]);
         dup2(g_aplay_pipe[0], STDIN_FILENO);
         close(g_aplay_pipe[0]);
-        // Set LD_PRELOAD to initialize Dirac hardware EQ cleanly
-        setenv("LD_PRELOAD", "/data/gemini/libdirac_fix.so", 1);
-        // Use notify ALSA device with 500ms ring buffer and 250ms pre-buffering start delay to absorb WAN network jitter
-        execl("/usr/bin/aplay", "aplay", "-D", "notify", "-r", "24000", "-f", "S16_LE", "-c", "1", "-t", "raw", "-B", "500000", "-R", "250000", "-q", (char *)NULL);
+        // Only load Dirac EQ shim on models with Dirac config (S12A); LX06 uses TAS5805m/DTS without Dirac
+        if (access(DIRAC_CONF, R_OK) == 0 && access(DIRAC_SHIM, R_OK) == 0) {
+            setenv("LD_PRELOAD", DIRAC_SHIM, 1);
+        }
+        // Use notify ALSA device with 100ms start delay (fits cleanly inside LX06 160ms dmixer buffer)
+        execl("/usr/bin/aplay", "aplay", "-D", "notify", "-r", "24000", "-f", "S16_LE", "-c", "1", "-t", "raw", "-B", "500000", "-R", "100000", "-q", (char *)NULL);
         exit(1);
     } else if (pid > 0) {
         close(g_aplay_pipe[0]);
@@ -187,6 +218,26 @@ static int read_exact(int fd, uint8_t *buf, size_t n) {
         total += r;
     }
     return 0;
+}
+
+static int ensure_and_open_voip_fifo(void) {
+    // mipns-xiaomi only opens VOIP_FIFO for writing (never creates it); ensure FIFO exists first
+    if (mkfifo(VOIP_FIFO, 0666) < 0 && errno != EEXIST) {
+        perror("[Bridge] mkfifo " VOIP_FIFO " failed");
+        return -1;
+    }
+    chmod(VOIP_FIFO, 0666);
+
+    int fd = open(VOIP_FIFO, O_RDWR | O_NONBLOCK);
+    if (fd < 0) {
+        perror("[Bridge] open " VOIP_FIFO " failed");
+        return -1;
+    }
+
+    // Drain any stale/leftover audio in FIFO from previous session
+    uint8_t drain_tmp[2048];
+    while (read(fd, drain_tmp, sizeof(drain_tmp)) > 0);
+    return fd;
 }
 
 static void start_voip_capture() {
@@ -261,25 +312,16 @@ static void run_gemini_session(const char *vps_ip, int vps_port) {
     // 2. Light up LED ring in Gemini golden amber / sunset orange
     set_led_ring(LED_COLOR_GEMINI);
 
-    // 3. Activate hardware VoIP microphone stream
-    start_voip_capture();
-
-    // 4. Open VoIP audio FIFO for non-blocking read using O_RDWR to prevent EOF
-    int fifo_fd = -1;
-    for (int retry = 0; retry < 15; retry++) {
-        fifo_fd = open(VOIP_FIFO, O_RDWR | O_NONBLOCK);
-        if (fifo_fd >= 0) break;
-        usleep(30000); // 30ms wait
-    }
+    // 3. Create and open VoIP audio FIFO BEFORE activating mipns-xiaomi capture,
+    // so mipns-xiaomi's non-blocking O_WRONLY open immediately finds an attached reader
+    int fifo_fd = ensure_and_open_voip_fifo();
     if (fifo_fd < 0) {
-        perror("[Bridge] open " VOIP_FIFO " failed");
         restore_standby_state(0);
         return;
     }
 
-    // Drain any stale/leftover audio in FIFO from previous session
-    uint8_t drain_tmp[2048];
-    while (read(fifo_fd, drain_tmp, sizeof(drain_tmp)) > 0);
+    // 4. Activate hardware VoIP microphone stream
+    start_voip_capture();
 
     // 5. Connect to VPS Gateway
     printf("[Bridge] Connecting to VPS Gateway at %s:%d...\n", vps_ip, vps_port);
@@ -348,11 +390,11 @@ static void run_gemini_session(const char *vps_ip, int vps_port) {
         // immediately re-assert voip capture and reopen FIFO if stalled.
         unsigned long now_ms = get_uptime_ms();
         if (now_ms - last_up_frame_ms >= 500) {
-            start_voip_capture();
             if (now_ms - last_up_frame_ms >= 1000) {
                 if (fifo_fd >= 0) close(fifo_fd);
-                fifo_fd = open(VOIP_FIFO, O_RDWR | O_NONBLOCK);
+                fifo_fd = ensure_and_open_voip_fifo();
             }
+            start_voip_capture();
             last_up_frame_ms = now_ms;
         }
 
@@ -602,7 +644,7 @@ int main(int argc, char *argv[]) {
     const char *triggers_doubao_str = (argc > 4) ? argv[4] : "豆包豆包,启动豆包,召唤豆包";
 
     printf("====================================================\n");
-    printf(" Xiaomi AI Speaker S12A -> Dual-Engine AI Bridge v3.0\n");
+    printf(" Xiaomi AI Speaker LX06 -> Dual-Engine AI Bridge v3.1\n");
     printf(" Engine 1: Google Gemini Live (via VPS %s:%d)\n", vps_ip, vps_port);
     printf(" Engine 2: Doubao Realtime Duplex (Domestic Direct Connect)\n");
     printf("====================================================\n");

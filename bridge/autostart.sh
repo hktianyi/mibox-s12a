@@ -13,6 +13,9 @@
     fi
 ) &
 
-# Execute original Xiaomi Bluetooth Mesh daemon
+# Execute original Xiaomi Bluetooth Mesh daemon (LX06 8821cs uses mibt_mesh_rtl)
+if [ -x /usr/bin/mibt_mesh_rtl ] && [ "$(basename "$0")" = "mibt_mesh_rtl" ]; then
+    exec /usr/bin/mibt_mesh_rtl "$@"
+fi
 exec /usr/bin/mibt_mesh "$@"
 

@@ -33,7 +33,7 @@ const (
 	defaultInstructions = "你是豆包语音助手，说话简洁自然、口语化。请在每次回复时简明扼要，直接回答最终答案与结论，不要输出思考过程或自我纠错的喃喃自语。当用户说结束对话或告别时，请礼貌简短告别。"
 
 	voipFifoPath      = "/tmp/mico-voip-audio.fifo"
-	sysfsLedRGBPath   = "/sys/devices/i2c-1/1-003c/led_rgb"
+	diracConfPath     = "/data/etc/diracmobile.config"
 	libdiracFixPath   = "/data/gemini/libdirac_fix.so"
 	defaultClientConf = "/data/gemini/client.conf"
 
@@ -76,26 +76,68 @@ func loadClientConf(path string) map[string]string {
 	return conf
 }
 
+type ledHardware struct {
+	path    string
+	numLEDs int
+}
+
+func detectLedHardware() (ledHardware, bool) {
+	candidates := []ledHardware{
+		// LX06 (AW20054, 18 RGB LEDs: 0..17)
+		{path: "/sys/devices/i2c-0/0-003a/led_rgb", numLEDs: 18},
+		// LX06 alternate BOM (ET6037, 18 RGB LEDs: 0..17)
+		{path: "/sys/devices/i2c-0/0-0023/led_rgb", numLEDs: 18},
+		// S12A fallback (IS31FL3236A, 12 RGB LEDs: 0..11)
+		{path: "/sys/devices/i2c-1/1-003c/led_rgb", numLEDs: 12},
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c.path); err == nil {
+			return c, true
+		}
+	}
+	return ledHardware{}, false
+}
+
 func setLedRing(color uint32) {
 	_ = exec.Command("ubus", "call", "led", "shut_all").Run()
-	f, err := os.OpenFile(sysfsLedRGBPath, os.O_WRONLY, 0644)
+	hw, ok := detectLedHardware()
+	if !ok {
+		return
+	}
+	f, err := os.OpenFile(hw.path, os.O_WRONLY, 0644)
 	if err == nil {
 		defer f.Close()
-		for i := 0; i < 12; i++ {
+		for i := 0; i < hw.numLEDs; i++ {
 			fmt.Fprintf(f, "%d 0x%06x\n", i, color&0xFFFFFF)
 		}
 	}
 }
 
 func shutLedRing() {
-	f, err := os.OpenFile(sysfsLedRGBPath, os.O_WRONLY, 0644)
-	if err == nil {
-		for i := 0; i < 12; i++ {
-			fmt.Fprintf(f, "%d 0x000000\n", i)
+	if hw, ok := detectLedHardware(); ok {
+		f, err := os.OpenFile(hw.path, os.O_WRONLY, 0644)
+		if err == nil {
+			for i := 0; i < hw.numLEDs; i++ {
+				fmt.Fprintf(f, "%d 0x000000\n", i)
+			}
+			f.Close()
 		}
-		f.Close()
 	}
 	_ = exec.Command("ubus", "call", "led", "shut_all").Run()
+}
+
+func ensureAndOpenVoipFifo() (*os.File, error) {
+	// mipns-xiaomi only opens voipFifoPath for writing (never creates it); ensure FIFO exists first
+	if err := syscall.Mkfifo(voipFifoPath, 0666); err != nil && !os.IsExist(err) && err != syscall.EEXIST {
+		return nil, fmt.Errorf("mkfifo %s: %w", voipFifoPath, err)
+	}
+	_ = os.Chmod(voipFifoPath, 0666)
+	// Open with O_RDWR so a reader is already attached when mipns-xiaomi opens it non-blocking, and to prevent EOF
+	f, err := os.OpenFile(voipFifoPath, os.O_RDWR, 0666)
+	if err != nil {
+		return nil, fmt.Errorf("open voip fifo: %w", err)
+	}
+	return f, nil
 }
 
 func execUbusCmd(args ...string) {
@@ -161,15 +203,18 @@ func (p *AudioPlayer) restart() {
 		"-f", "S16_LE",
 		"-c", "1",
 		"-t", "raw",
-		"-B", "1000000",
-		"-R", "250000",
+		"-B", "500000",
+		"-R", "100000",
 		"-q",
 	)
-	if _, err := os.Stat(libdiracFixPath); err == nil {
-		cmd.Env = append(os.Environ(), "LD_PRELOAD="+libdiracFixPath)
+	// Only preload Dirac shim on hardware with Dirac config (S12A); LX06 uses TAS5805m/DTS without Dirac
+	if _, err1 := os.Stat(diracConfPath); err1 == nil {
+		if _, err2 := os.Stat(libdiracFixPath); err2 == nil {
+			cmd.Env = append(os.Environ(), "LD_PRELOAD="+libdiracFixPath)
+		}
 	}
 	cmd.Stdout = nil
-	cmd.Stderr = nil
+	cmd.Stderr = os.Stderr
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -266,8 +311,54 @@ func newUUID() string {
 
 func runDoubaoSession(cfg *Config) error {
 	log.Printf("[Doubao] Entering full-duplex session (voice=%s, model=%s)...", cfg.Voice, cfg.Model)
+
+	// Create and open VoIP FIFO BEFORE activating mipns-xiaomi capture so its O_WRONLY|O_NONBLOCK open succeeds immediately
+	fifo, err := ensureAndOpenVoipFifo()
+	if err != nil {
+		return err
+	}
+
 	startVoipMode()
 	defer stopVoipMode()
+	defer fifo.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Dedicated FIFO Reader Goroutine (started early so kernel pipe never stalls during WS handshake)
+	pcmChan := make(chan []byte, 50)
+	go func() {
+		buf := make([]byte, 640) // 20ms of 16kHz S16_LE mono PCM (320 samples * 2 bytes)
+		for {
+			n, err := io.ReadFull(fifo, buf)
+			if err != nil {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+			}
+			chunk := make([]byte, n)
+			copy(chunk, buf[:n])
+			select {
+			case pcmChan <- chunk:
+			case <-ctx.Done():
+				return
+			default:
+				// Drop oldest frame if consumer not ready yet (e.g. during WS handshake)
+				select {
+				case <-pcmChan:
+				default:
+				}
+				select {
+				case pcmChan <- chunk:
+				default:
+				}
+			}
+		}
+	}()
 
 	player := newAudioPlayer()
 	defer player.Close(false)
@@ -360,9 +451,6 @@ func runDoubaoSession(cfg *Config) error {
 	// Send proactive greeting SayHello
 	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"speech_text_buffer.append","text":"你好！我是豆包，请问有什么可以帮你的？"}`))
 	_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"speech_text_buffer.commit"}`))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 
 	var (
 		writeMu           sync.Mutex
@@ -512,40 +600,18 @@ func runDoubaoSession(cfg *Config) error {
 		}
 	}()
 
-	// Open FIFO with O_RDWR to prevent EOF
-	fifo, err := os.OpenFile(voipFifoPath, os.O_RDWR, 0666)
-	if err != nil {
-		return fmt.Errorf("open voip fifo: %w", err)
-	}
-	defer fifo.Close()
-
-	// Dedicated FIFO Reader Goroutine
-	pcmChan := make(chan []byte, 50)
-	go func() {
-		buf := make([]byte, 640) // 20ms of 16kHz S16_LE mono PCM (320 samples * 2 bytes)
-		for {
-			n, err := io.ReadFull(fifo, buf)
-			if err != nil {
-				select {
-				case <-ctx.Done():
-					return
-				default:
-					time.Sleep(10 * time.Millisecond)
-					continue
-				}
-			}
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			select {
-			case pcmChan <- chunk:
-			case <-ctx.Done():
-				return
-			}
+	// Drain any frames queued during WS handshake before starting live upstream loop
+drainLoop:
+	for {
+		select {
+		case <-pcmChan:
+		default:
+			break drainLoop
 		}
-	}()
+	}
 
 	log.Printf("[Doubao] Upstream audio pipeline active (Hardware AEC native direct pass)...")
-	discardFrames := 15 // Discard first 300ms of audio (XiaoAi wake-up audio remnant)
+	discardFrames := 10 // Discard first 200ms of audio (XiaoAi wake-up audio remnant)
 	lastFrameTime := time.Now()
 
 	ticker := time.NewTicker(200 * time.Millisecond)
