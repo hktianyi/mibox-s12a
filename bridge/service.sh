@@ -1,8 +1,10 @@
 #!/bin/sh
 # ==============================================================================
-# Xiaomi AI Speaker (S12A / LX06) - Dual-Engine AI Bridge Daemon Controller
+# Xiaomi AI Speaker (LX06) - Dual-Engine AI Bridge Daemon Controller
 # Supports: Google Gemini Live (via VPS) & Doubao Realtime Duplex (Domestic Direct)
 # ==============================================================================
+
+export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
 
 CONF="/data/gemini/client.conf"
 if [ -f "$CONF" ]; then
@@ -15,6 +17,9 @@ TRIGGER_KEYWORDS_GEMINI=${TRIGGER_KEYWORDS_GEMINI:-${TRIGGER_KEYWORDS:-"启动�
 TRIGGER_KEYWORDS_DOUBAO=${TRIGGER_KEYWORDS_DOUBAO:-"豆包豆包,启动豆包,召唤豆包"}
 BIN="/data/gemini/bridge"
 LOG="/tmp/bridge.log"
+INIT_SCRIPT="/data/init.sh"
+AUTOSTART_BEGIN="# >>> gemini-bridge autostart >>>"
+AUTOSTART_END="# <<< gemini-bridge autostart <<<"
 
 get_bridge_pid() {
     pidof bridge
@@ -24,16 +29,15 @@ get_doubao_pid() {
     pidof doubao_client
 }
 
-get_mesh_bin() {
-    WIFI_CHIP=$(micocfg_wifi_chip 2>/dev/null)
-    case "$WIFI_CHIP" in
-        8733bs|8723ds|8821cs)
-            echo "mibt_mesh_rtl"
-            ;;
-        *)
-            echo "mibt_mesh"
-            ;;
-    esac
+remove_autostart_block() {
+    if [ -f "$INIT_SCRIPT" ]; then
+        awk -v b="$AUTOSTART_BEGIN" -v e="$AUTOSTART_END" '
+            $0 == b { skip = 1; next }
+            $0 == e { skip = 0; next }
+            !skip { print }
+        ' "$INIT_SCRIPT" > "${INIT_SCRIPT}.tmp" && mv "${INIT_SCRIPT}.tmp" "$INIT_SCRIPT"
+        chmod +x "$INIT_SCRIPT"
+    fi
 }
 
 case "$1" in
@@ -92,9 +96,8 @@ case "$1" in
         if [ -n "$DPID" ]; then
             echo "Doubao direct session is ACTIVE (PID: $DPID)."
         fi
-        MESH_BIN=$(get_mesh_bin)
-        if [ -f "/data/miio_mpkg/bin/$MESH_BIN" ]; then
-            echo "Boot Autostart: ENABLED (hook: /data/miio_mpkg/bin/$MESH_BIN)"
+        if [ -f "$INIT_SCRIPT" ] && grep -Fq "$AUTOSTART_BEGIN" "$INIT_SCRIPT"; then
+            echo "Boot Autostart: ENABLED (via $INIT_SCRIPT)"
         else
             echo "Boot Autostart: DISABLED"
         fi
@@ -104,35 +107,38 @@ case "$1" in
         fi
         ;;
     enable-autostart)
-        MESH_BIN=$(get_mesh_bin)
-        echo "Configuring persistent boot autostart (hook: /data/miio_mpkg/bin/$MESH_BIN)..."
-        echo 1 > /data/ssh_en
-        echo 1 > /data/.ssh_en
-        mkdir -p /data/miio_mpkg/bin
-        cat << EOF > "/data/miio_mpkg/bin/$MESH_BIN"
-#!/bin/sh
-# Xiaomi AI Speaker (LX06 / S12A) - Autostart hook via factory miio_mpkg extension
+        echo "Configuring persistent boot autostart via $INIT_SCRIPT..."
+        if [ ! -f "$INIT_SCRIPT" ]; then
+            echo "#!/bin/sh" > "$INIT_SCRIPT"
+        fi
+        # Replace existing block cleanly without touching other entries in /data/init.sh
+        remove_autostart_block
+        cat << 'EOF' >> "$INIT_SCRIPT"
+# >>> gemini-bridge autostart >>>
 (
-    # Ensure Dropbear SSH is running even if early boot network race occurred
-    if ! pidof dropbear >/dev/null 2>&1; then
-        /etc/init.d/dropbear start >/dev/null 2>&1
-    fi
-
-    # Wait for networking, NTP sync, audio DSP, and factory services to fully stabilize (2 minutes)
-    sleep 120
+    export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+    # Wait for core XiaoAi services and syslog to be ready (up to 90s)
+    i=0
+    while [ "$i" -lt 90 ]; do
+        if pidof mipns-xiaomi >/dev/null 2>&1 && pidof pns_ubus_helper >/dev/null 2>&1 && pidof mico_aivs_lab >/dev/null 2>&1 && [ -f /var/log/messages ]; then
+            break
+        fi
+        sleep 2
+        i=$((i + 2))
+    done
+    sleep 5
     if [ -x /data/gemini/service.sh ]; then
         /data/gemini/service.sh start >/dev/null 2>&1
     fi
 ) &
-
-exec /usr/bin/$MESH_BIN "\$@"
+# <<< gemini-bridge autostart <<<
 EOF
-        chmod +x "/data/miio_mpkg/bin/$MESH_BIN"
-        echo "Persistent boot autostart ENABLED successfully (2 min boot delay)."
+        chmod +x "$INIT_SCRIPT"
+        echo "Persistent boot autostart ENABLED successfully via $INIT_SCRIPT."
         ;;
     disable-autostart)
-        rm -f /data/miio_mpkg/bin/mibt_mesh /data/miio_mpkg/bin/mibt_mesh_rtl
-        echo "Persistent boot autostart DISABLED."
+        remove_autostart_block
+        echo "Persistent boot autostart DISABLED (removed block from $INIT_SCRIPT)."
         ;;
     *)
         echo "Usage: $0 {start|stop|restart|status|enable-autostart|disable-autostart}"
